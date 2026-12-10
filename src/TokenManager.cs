@@ -20,6 +20,7 @@ internal class TokenManager : ITokenEvents
 
     private readonly AuthenticationOptions _authenticationOptions;
     internal int _connectionCount = 0; // internal for unit tests
+    private readonly object _heartbeatLock = new();
     internal readonly System.Timers.Timer? _heartbeatTimer = new(); // internal for unit tests
     private string? _identityObjectId;
     private string? _token;
@@ -134,11 +135,14 @@ internal class TokenManager : ITokenEvents
         // This is a new connection, so assume it was authenticated with the current token
         _connections.TryAdd(Interlocked.Increment(ref _nextConnectionId), new(connectionMultiplexer, _tokenExpiry));
 
-        if (Interlocked.Increment(ref _connectionCount) == 1)
+        lock (_heartbeatLock)
         {
-            // Start token refresh timer when connection count moves from 0 to 1
-            _heartbeatTimer?.Start();
-            _log?.LogInformation("Redis connection established. Starting token refresh heartbeat.");
+            if (++_connectionCount == 1)
+            {
+                // Start token refresh timer when connection count moves from 0 to 1
+                _heartbeatTimer?.Start();
+                _log?.LogInformation("Redis connection established. Starting token refresh heartbeat.");
+            }
         }
     }
 
@@ -270,7 +274,7 @@ internal class TokenManager : ITokenEvents
                 {
                     var servers = connectionMultiplexer.GetServers();
                     var serverTasks = new List<Task>(servers.Length);
-                    var allServersReauthenticated = true;
+                    var allServersReauthenticated = 1;
 
                     _log?.LogTrace($"Re-authenticating connections in client '{connectionMultiplexer.ClientName}' to update expiry from {connection.Value.TokenExpiry:s} UTC to {_tokenExpiry:s} UTC...");
 
@@ -304,7 +308,7 @@ internal class TokenManager : ITokenEvents
                             catch (Exception ex)
                             {
                                 _log?.LogError(ex, $"Failed to re-authenticate connection to '{server.EndPoint}'. Current token will expire at {connection.Value.TokenExpiry:s} UTC. Potential causes include high Redis server load or short command timeout configuration. Will try again on the next heartbeat.");
-                                allServersReauthenticated = false;
+                                Interlocked.Exchange(ref allServersReauthenticated, 0);
 
                                 await InvokeHandlerWithTimeoutAsync(() => ConnectionReauthenticationFailed?.Invoke(this, new(ex, server.EndPoint.ToString()!)), nameof(ConnectionReauthenticationFailed)).ConfigureAwait(false);
                             }
@@ -312,7 +316,7 @@ internal class TokenManager : ITokenEvents
                     }
                     await Task.WhenAll(serverTasks).ConfigureAwait(false);
 
-                    if (allServersReauthenticated)
+                    if (Volatile.Read(ref allServersReauthenticated) == 1)
                     {
                         connection.Value.TokenExpiry = _tokenExpiry;
                     }
@@ -339,11 +343,16 @@ internal class TokenManager : ITokenEvents
 
     private void StopManagingConnection(int key)
     {
-        if (_connections.TryRemove(key, out _)
-            && Interlocked.Decrement(ref _connectionCount) == 0)
+        if (_connections.TryRemove(key, out _))
         {
-            _heartbeatTimer?.Stop();
-            _log?.LogWarning("No more Redis connections to manage. Stopping token refresh.");
+            lock (_heartbeatLock)
+            {
+                if (--_connectionCount == 0)
+                {
+                    _heartbeatTimer?.Stop();
+                    _log?.LogWarning("No more Redis connections to manage. Stopping token refresh.");
+                }
+            }
         }
     }
 

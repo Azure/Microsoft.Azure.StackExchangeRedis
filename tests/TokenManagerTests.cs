@@ -478,5 +478,55 @@ public class TokenManagerTests
         }
     }
 
+    [TestMethod]
+    public async Task StartAndStopManagingConnection_ConcurrentTransitionThroughZero_DoesNotLeaveHeartbeatStopped()
+    {
+        var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
+        var timer = tokenManager._heartbeatTimer!;
+        timer.Stop();
+        var liveMux = CreateMultiplexer(CreateServer("live"));
+
+        try
+        {
+            for (var i = 0; i < 400; i++)
+            {
+                // Seed one expired/collected connection so EnsureAuthenticationAsync calls StopManagingConnection (1 -> 0).
+                var dead = tokenManager.AddManagedConnection(CreateMultiplexer(CreateServer("dead")), DateTime.MinValue);
+                dead.ConnectionMultiplexerReference.SetTarget(null!);
+                timer.Start();
+
+                using var barrier = new Barrier(2);
+                var stopTask = Task.Run(async () =>
+                {
+                    barrier.SignalAndWait();
+                    await tokenManager.EnsureAuthenticationAsync();
+                });
+                var startTask = Task.Run(() =>
+                {
+                    barrier.SignalAndWait();
+                    tokenManager.StartManagingConnection(liveMux);
+                });
+
+                await Task.WhenAll(stopTask, startTask);
+
+                Assert.AreEqual(1, tokenManager._connectionCount, $"Iteration {i}: expected 1 active connection.");
+                Assert.IsTrue(timer.Enabled, $"Iteration {i}: lost-start race left heartbeat timer stopped while 1 connection is managed.");
+
+                // Clean up live connection for the next iteration.
+                foreach (var entry in tokenManager._connections.Values)
+                {
+                    entry.TokenExpiry = DateTime.MinValue;
+                    entry.ConnectionMultiplexerReference.SetTarget(null!);
+                }
+                await tokenManager.EnsureAuthenticationAsync();
+                Assert.AreEqual(0, tokenManager._connectionCount);
+            }
+        }
+        finally
+        {
+            timer.Stop();
+        }
+    }
+
     #endregion
 }
