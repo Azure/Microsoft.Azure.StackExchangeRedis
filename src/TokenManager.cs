@@ -203,10 +203,11 @@ internal class TokenManager : ITokenEvents
                 lastException = ex;
                 _log?.LogWarning(ex, $"Failed to acquire token on attempt {attemptCount + 1} of {_authenticationOptions.MaxTokenRefreshAttempts}.");
             }
-
-            await Task.Delay(_authenticationOptions.TokenRefreshBackoff.Invoke(attemptCount, lastException)).ConfigureAwait(false);
+            if (attemptCount + 1 < _authenticationOptions.MaxTokenRefreshAttempts)
+            {
+                await Task.Delay(_authenticationOptions.TokenRefreshBackoff.Invoke(attemptCount, lastException)).ConfigureAwait(false);
+            }
         }
-
         if (tokenResult is null)
         {
             _log?.LogError(lastException, $"Failed all {_authenticationOptions.MaxTokenRefreshAttempts} attempts to acquire a new token. Current token expiry is {_tokenExpiry:s} UTC");
@@ -227,16 +228,17 @@ internal class TokenManager : ITokenEvents
             return;
         }
 
-        // Successfully acquired a fresh token
-        _tokenAcquiredTime = DateTime.UtcNow;
-        _token = tokenResult.Token;
-        _tokenExpiry = tokenResult.ExpiresOn.UtcDateTime;
+        // Successfully acquired a fresh token. Resolve the identity before mutating token state so a
+        // malformed token cannot leave _tokenExpiry advanced while _identityObjectId remains null.
         if (_identityObjectId is null)
         {
             // Extract user name from the first token acquired for an identity
-            _identityObjectId = _authenticationOptions.GetUserName(_token);
+            _identityObjectId = _authenticationOptions.GetUserName(tokenResult.Token);
             _log?.LogInformation($"Acquired token for identity with Object ID: '{_identityObjectId}'");
         }
+        _tokenAcquiredTime = DateTime.UtcNow;
+        _token = tokenResult.Token;
+        _tokenExpiry = tokenResult.ExpiresOn.UtcDateTime;
         _log?.LogInformation($"Acquired token with expiration: {tokenResult.ExpiresOn.UtcDateTime:s} UTC");
         await InvokeHandlerWithTimeoutAsync(() => TokenRefreshed?.Invoke(this, tokenResult), nameof(TokenRefreshed)).ConfigureAwait(false);
     }
@@ -353,10 +355,19 @@ internal class TokenManager : ITokenEvents
         try
         {
             var invocation = Task.Run(() => handler.Invoke());
+            using var cts = new CancellationTokenSource();
 
-            if (invocation != await Task.WhenAny(invocation, Task.Delay(HandlerTimeout)).ConfigureAwait(false))
+            if (invocation == await Task.WhenAny(invocation, Task.Delay(HandlerTimeout, cts.Token)).ConfigureAwait(false))
+            {
+                cts.Cancel();
+                await invocation.ConfigureAwait(false);
+            }
+            else
             {
                 _log?.LogError($"Handler for {name} timed out after 5 seconds");
+                _ = invocation.ContinueWith(
+                    t => _log?.LogError(t.Exception?.GetBaseException(), $"Handler for {name} failed"),
+                    TaskContinuationOptions.OnlyOnFaulted);
             }
         }
         catch (Exception ex)
