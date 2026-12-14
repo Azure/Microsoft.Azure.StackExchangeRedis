@@ -24,6 +24,7 @@ internal class TokenManager : ITokenEvents
 
     private readonly AuthenticationOptions _authenticationOptions;
     internal int _connectionCount = 0; // internal for unit tests
+    private readonly object _heartbeatLock = new(); // Serializes _connectionCount transitions with heartbeat timer Start/Stop
     internal readonly System.Timers.Timer? _heartbeatTimer = new(); // internal for unit tests
     private string? _identityObjectId;
     private string? _token;
@@ -138,11 +139,14 @@ internal class TokenManager : ITokenEvents
         // This is a new connection, so assume it was authenticated with the current token
         _connections.TryAdd(Interlocked.Increment(ref _nextConnectionId), new(connectionMultiplexer, _tokenExpiry));
 
-        if (Interlocked.Increment(ref _connectionCount) == 1)
+        lock (_heartbeatLock)
         {
-            // Start token refresh timer when connection count moves from 0 to 1
-            _heartbeatTimer?.Start();
-            _log?.LogInformation("Redis connection established. Starting token refresh heartbeat.");
+            if (++_connectionCount == 1)
+            {
+                // Start token refresh timer when connection count moves from 0 to 1
+                _heartbeatTimer?.Start();
+                _log?.LogInformation("Redis connection established. Starting token refresh heartbeat.");
+            }
         }
     }
 
@@ -320,11 +324,16 @@ internal class TokenManager : ITokenEvents
 
     private void StopManagingConnection(int key)
     {
-        if (_connections.TryRemove(key, out _)
-            && Interlocked.Decrement(ref _connectionCount) == 0)
+        if (_connections.TryRemove(key, out _))
         {
-            _heartbeatTimer?.Stop();
-            _log?.LogWarning("No more Redis connections to manage. Stopping token refresh.");
+            lock (_heartbeatLock)
+            {
+                if (--_connectionCount == 0)
+                {
+                    _heartbeatTimer?.Stop();
+                    _log?.LogWarning("No more Redis connections to manage. Stopping token refresh.");
+                }
+            }
         }
     }
 

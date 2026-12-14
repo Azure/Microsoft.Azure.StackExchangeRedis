@@ -480,6 +480,60 @@ public class TokenManagerTests
     }
 
     [TestMethod]
+    public async Task StartAndStopManagingConnection_ConcurrentTransitionThroughZero_DoesNotLeaveHeartbeatStopped()
+    {
+        var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
+        var timer = tokenManager._heartbeatTimer!;
+        timer.Stop();
+        var liveMultiplexer = CreateMultiplexer("live");
+
+        try
+        {
+            // Race a 1 -> 0 transition (releasing the only connection) against a 0 -> 1 transition (adding a connection).
+            // Without serialization, the late Stop() from the 1 -> 0 transition can run after the Start() from the 0 -> 1 transition.
+            for (var i = 0; i < 400; i++)
+            {
+                // A released multiplexer is removed by EnsureAuthenticationAsync, triggering the 1 -> 0 transition
+                var released = tokenManager.AddManagedConnection(CreateMultiplexer("released"), DateTime.MinValue);
+                released.ConnectionMultiplexerReference.SetTarget(null!);
+
+                // Restart the timer each iteration so the 1 -> 0 transition has a running timer to stop
+                timer.Start();
+
+                using var barrier = new Barrier(2);
+                var stopTask = Task.Run(async () =>
+                {
+                    barrier.SignalAndWait();
+                    await tokenManager.EnsureAuthenticationAsync();
+                });
+                var startTask = Task.Run(() =>
+                {
+                    barrier.SignalAndWait();
+                    tokenManager.StartManagingConnection(liveMultiplexer);
+                });
+
+                await Task.WhenAll(stopTask, startTask);
+
+                Assert.AreEqual(1, tokenManager._connectionCount, $"Iteration {i}: expected 1 managed connection.");
+                Assert.IsTrue(timer.Enabled, $"Iteration {i}: heartbeat timer was left stopped while a connection is managed.");
+
+                // Release the live connection so the next iteration starts from zero managed connections
+                foreach (var connection in tokenManager._connections.Values)
+                {
+                    connection.TokenExpiry = DateTime.MinValue;
+                    connection.ConnectionMultiplexerReference.SetTarget(null!);
+                }
+                await tokenManager.EnsureAuthenticationAsync();
+                Assert.AreEqual(0, tokenManager._connectionCount);
+            }
+        }
+        finally
+        {
+            timer.Stop();
+        }
+    }
+
+    [TestMethod]
     public async Task AcquireTokenAsync_AllAttemptsFail_DoesNotDelayAfterFinalAttempt()
     {
         var backoffCalls = 0;
