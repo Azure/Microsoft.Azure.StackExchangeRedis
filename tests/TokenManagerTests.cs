@@ -507,19 +507,26 @@ public class TokenManagerTests
     [TestMethod]
     public async Task AcquireTokenAsync_GetUserNameThrows_DoesNotPoisonTokenState()
     {
-        var options = new AuthenticationOptions { TokenHeartbeatInterval = TimeSpan.FromHours(1) };
+        var getUserNameShouldThrow = true;
+        var options = CreateAuthenticationOptions();
+        options.GetUserName = _ => getUserNameShouldThrow ? throw new FormatException("malformed token") : TestUser;
         var tokenManager = new TokenManager(options, loggerFactory: null);
         tokenManager._heartbeatTimer!.Stop();
-        var fakeClient = A.Fake<ITokenServiceClient>();
-        A.CallTo(() => fakeClient.GetTokenAsync(A<CancellationToken>._))
-            .Returns(Task.FromResult(new TokenResult(new AccessToken("not-a-valid-jwt", DateTimeOffset.UtcNow.AddHours(1)))));
-        tokenManager.TokenServiceClient = fakeClient;
+        tokenManager.TokenServiceClient = CreateTokenServiceClient("token");
 
-        await Assert.ThrowsExactlyAsync<Exception>(() => tokenManager.AcquireTokenAsync(throwOnFailure: true));
+        await Assert.ThrowsExactlyAsync<FormatException>(() => tokenManager.AcquireTokenAsync(throwOnFailure: true));
 
         Assert.IsNull(tokenManager.IdentityObjectId);
         Assert.IsNull(tokenManager.Token);
         Assert.AreEqual(DateTime.MinValue, tokenManager._tokenExpiry);
+
+        // A subsequent acquisition must not be skipped as if a valid token were already held
+        getUserNameShouldThrow = false;
+        await tokenManager.AcquireTokenAsync(throwOnFailure: true);
+
+        Assert.AreEqual(TestUser, tokenManager.IdentityObjectId);
+        Assert.AreEqual("token", tokenManager.Token);
+        Assert.IsTrue(tokenManager._tokenExpiry > DateTime.UtcNow);
     }
 
     [TestMethod]
