@@ -1,4 +1,4 @@
-// Copyright (c) Microsoft Corporation. All rights reserved.
+﻿// Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
 using FakeItEasy;
@@ -108,11 +108,12 @@ public abstract class AzureRedisConfigurationTestsBase
     {
         var (_, events, tokenManager) = CreateWithFakeTokenService(CreateTokenServiceClient());
         await tokenManager.AcquireTokenAsync(throwOnFailure: true);
-        var healthy = CreateServer("healthy");
-        var failing = CreateServer("failing");
+        var healthy = CreateMultiplexer("healthy-client");
+        var failing = CreateMultiplexer("failing-client");
         var failure = new RedisException("NOAUTH failure");
-        A.CallTo(() => failing.ExecuteAsync("AUTH", A<object[]>._)).ThrowsAsync(failure);
-        tokenManager.AddManagedConnection(CreateMultiplexer(healthy, failing), DateTime.MinValue);
+        tokenManager.FakeReauthentication(m => ReferenceEquals(m, failing) ? Task.FromException<int>(failure) : Task.FromResult(1));
+        tokenManager.AddManagedConnection(healthy, DateTime.MinValue);
+        tokenManager.AddManagedConnection(failing, DateTime.MinValue);
         string? reauthenticated = null;
         ConnectionReauthenticationFailedEventArgs? failedArgs = null;
         events.ConnectionReauthenticated += (_, e) => reauthenticated = e;
@@ -120,9 +121,9 @@ public abstract class AzureRedisConfigurationTestsBase
 
         await tokenManager.EnsureAuthenticationAsync();
 
-        Assert.AreEqual(healthy.EndPoint.ToString(), reauthenticated);
+        Assert.AreEqual("healthy-client", reauthenticated);
         Assert.IsNotNull(failedArgs);
         Assert.AreSame(failure, failedArgs.Exception);
-        Assert.AreEqual(failing.EndPoint.ToString(), failedArgs.Endpoint);
+        Assert.AreEqual("failing-client", failedArgs.ClientName);
     }
 }

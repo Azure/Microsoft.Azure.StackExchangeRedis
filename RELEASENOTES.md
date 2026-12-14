@@ -1,18 +1,21 @@
 # Release Notes
 
 ## Unreleased
-
+  
 ## 4.0.0
 - WARNING: Breaking changes:
   - `AzureCacheOptions` type renamed to `AuthenticationOptions`
   - `IAzureCacheTokenEvents` type renamed to `ITokenEvents`
   - Log category renamed from `Microsoft.Azure.StackExchangeRedis.AzureCacheOptionsProviderWithToken` to `Microsoft.Azure.StackExchangeRedis.TokenManager`
   - Removed obsolete `AzureCacheOptions.ThrowOnTokenRefreshFailure` field
+  - The string passed to `ITokenEvents.ConnectionReauthenticated` handlers is now the `ClientName` of the re-authenticated `ConnectionMultiplexer` instead of a server endpoint
+  - `ConnectionReauthenticationFailedEventArgs.Endpoint` property renamed to `ClientName`, and identifies the `ConnectionMultiplexer` that failed to re-authenticate
 - Improve handling of connections to Azure Managed Redis resources (as opposed to legacy Azure Cache for Redis) to apply AMR-specific connection defaults from StackExchange.Redis ([#100 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/100))
 - Reference new v3.4.35 of StackExchange.Redis, which [changes](https://github.com/StackExchange/StackExchange.Redis/pull/3067) default behavior on Azure Managed Redis to use RESP3 and avoid unnecessary pub/sub connections
 - Fix [#95](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/issues/95) to prevent deadlocks in ASP.NET
 - Add explicit .NET 8.0 and 10.0 targets
 - Update dependency package versions ([#99 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/99))
+- Re-authenticate connections using the new `ReauthenticateAsync()` method in StackExchange.Redis v3.5.0 ([StackExchange.Redis#3373](https://github.com/seredis/StackExchange.Redis/pull/3373)), so pub/sub connections are re-authenticated with fresh tokens too ([#108 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/108))
 
 ## 3.3.1
 - Get additional logging from the Microsoft Identity library ([#89 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/89))

@@ -1,4 +1,4 @@
-// Copyright (c) Microsoft Corporation. All rights reserved.
+﻿// Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
 using System.Collections.Concurrent;
@@ -12,43 +12,43 @@ namespace Microsoft.Azure.StackExchangeRedis.Tests;
 public class TokenManagerReauthenticationTests
 {
     [TestMethod]
-    public async Task Reauthenticate_SendsAuthWithIdentityAndToken_AndRecordsNewExpiry()
+    public async Task Reauthenticate_ReauthenticatesMultiplexer_RaisesEvent_AndRecordsNewExpiry()
     {
-        var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync(token: "current-token");
-        var server1 = CreateServer("server1");
-        var server2 = CreateServer("server2");
-        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(server1, server2), DateTime.MinValue);
-        var reauthenticated = new ConcurrentBag<(object? Sender, string Endpoint)>();
+        var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
+        var multiplexer = CreateMultiplexer("client1");
+        var connection = tokenManager.AddManagedConnection(multiplexer, DateTime.MinValue);
+        var calls = tokenManager.FakeReauthentication(_ => Task.FromResult(2));
+        var reauthenticated = new ConcurrentBag<(object? Sender, string ClientName)>();
         tokenManager.ConnectionReauthenticated += (s, e) => reauthenticated.Add((s, e));
 
         await tokenManager.EnsureAuthenticationAsync();
 
-        foreach (var server in new[] { server1, server2 })
-        {
-            A.CallTo(() => server.ExecuteAsync("AUTH", A<object[]>.That.IsSameSequenceAs(new object[] { TestUser, "current-token" })))
-                .MustHaveHappenedOnceExactly();
-        }
+        Assert.AreSame(multiplexer, calls.Single());
         Assert.AreEqual(tokenManager._tokenExpiry, connection.TokenExpiry);
-        CollectionAssert.AreEquivalent(
-            new[] { server1.EndPoint.ToString(), server2.EndPoint.ToString() },
-            reauthenticated.Select(r => r.Endpoint).ToArray());
-        Assert.IsTrue(reauthenticated.All(r => ReferenceEquals(r.Sender, tokenManager)));
+        var (sender, clientName) = reauthenticated.Single();
+        Assert.AreSame(tokenManager, sender);
+        Assert.AreEqual("client1", clientName);
     }
 
     [TestMethod]
-    public async Task Reauthenticate_UsesNewlyRefreshedToken()
+    public async Task Reauthenticate_TokenManagerProvidesNewlyRefreshedTokenDuringReauthentication()
     {
         var options = CreateAuthenticationOptions();
         var (tokenManager, client) = await CreateAuthenticatedTokenManagerAsync(options, token: "old-token");
-        var server = CreateServer("server");
-        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(server), tokenManager._tokenExpiry);
+        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(), tokenManager._tokenExpiry);
         options.ShouldTokenBeRefreshed = (_, _) => true;
         A.CallTo(() => client.GetTokenAsync(A<CancellationToken>._)).ReturnsLazily(() => CreateTokenResult("new-token", TimeSpan.FromHours(2)));
+        // StackExchange.Redis sends AUTH with ConfigurationOptions.User and Password, which are supplied by the TokenManager
+        (string? User, string? Password) credentials = default;
+        tokenManager.FakeReauthentication(_ =>
+        {
+            credentials = (tokenManager.IdentityObjectId, tokenManager.Token);
+            return Task.FromResult(1);
+        });
 
         await tokenManager.EnsureAuthenticationAsync();
 
-        A.CallTo(() => server.ExecuteAsync("AUTH", A<object[]>.That.IsSameSequenceAs(new object[] { TestUser, "new-token" })))
-            .MustHaveHappenedOnceExactly();
+        Assert.AreEqual((TestUser, "new-token"), credentials);
         Assert.AreEqual(tokenManager._tokenExpiry, connection.TokenExpiry);
     }
 
@@ -56,41 +56,72 @@ public class TokenManagerReauthenticationTests
     public async Task Reauthenticate_SkipsConnectionsAlreadyUsingCurrentToken()
     {
         var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
-        var server = CreateServer("server");
-        var multiplexer = CreateMultiplexer(server);
-        tokenManager.AddManagedConnection(multiplexer, tokenManager._tokenExpiry);
+        tokenManager.AddManagedConnection(CreateMultiplexer(), tokenManager._tokenExpiry);
+        var calls = tokenManager.FakeReauthentication();
 
         await tokenManager.EnsureAuthenticationAsync();
 
-        A.CallTo(() => multiplexer.GetServers()).MustNotHaveHappened();
-        A.CallTo(() => server.ExecuteAsync(A<string>._, A<object[]>._)).MustNotHaveHappened();
+        Assert.IsEmpty(calls);
     }
 
     [TestMethod]
-    public async Task Reauthenticate_SkipsDisconnectedServers()
+    public async Task Reauthenticate_NoEstablishedConnections_RecordsNewExpiryWithoutRaisingEvent()
     {
         var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
-        var connected = CreateServer("connected");
-        var disconnected = CreateServer("disconnected", isConnected: false);
-        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(connected, disconnected), DateTime.MinValue);
+        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(), DateTime.MinValue);
+        var calls = tokenManager.FakeReauthentication(_ => Task.FromResult(0));
+        var reauthenticatedEvents = 0;
+        tokenManager.ConnectionReauthenticated += (_, _) => Interlocked.Increment(ref reauthenticatedEvents);
 
         await tokenManager.EnsureAuthenticationAsync();
 
-        A.CallTo(() => connected.ExecuteAsync("AUTH", A<object[]>._)).MustHaveHappenedOnceExactly();
-        A.CallTo(() => disconnected.ExecuteAsync(A<string>._, A<object[]>._)).MustNotHaveHappened();
-        // A disconnected server will authenticate with the current token when it reconnects
+        Assert.HasCount(1, calls);
+        // Connections that aren't established will authenticate with the current token when they reconnect
         Assert.AreEqual(tokenManager._tokenExpiry, connection.TokenExpiry);
+        Assert.AreEqual(0, reauthenticatedEvents);
     }
 
     [TestMethod]
-    public async Task Reauthenticate_ServerFailure_RaisesFailedEvent_AndRetriesOnNextHeartbeat()
+    public async Task Reauthenticate_Failure_RaisesFailedEventWithClientName_AndRetriesOnNextHeartbeat()
     {
         var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
-        var healthy = CreateServer("healthy");
-        var failing = CreateServer("failing");
+        var multiplexer = CreateMultiplexer("client1");
+        var connection = tokenManager.AddManagedConnection(multiplexer, DateTime.MinValue);
         var failure = new RedisException("AUTH timed out");
-        A.CallTo(() => failing.ExecuteAsync("AUTH", A<object[]>._)).ThrowsAsync(failure);
-        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(healthy, failing), DateTime.MinValue);
+        var calls = tokenManager.FakeReauthentication(_ => Task.FromException<int>(failure));
+        var failedEvents = new ConcurrentBag<(object? Sender, ConnectionReauthenticationFailedEventArgs Args)>();
+        var reauthenticated = new ConcurrentBag<string>();
+        tokenManager.ConnectionReauthenticationFailed += (s, e) => failedEvents.Add((s, e));
+        tokenManager.ConnectionReauthenticated += (_, e) => reauthenticated.Add(e);
+
+        await tokenManager.EnsureAuthenticationAsync();
+
+        Assert.AreEqual(DateTime.MinValue, connection.TokenExpiry, "Expiry must not advance when re-authentication failed");
+        Assert.AreEqual(1, tokenManager._connectionCount);
+        var (sender, failed) = failedEvents.Single();
+        Assert.AreSame(tokenManager, sender);
+        Assert.AreSame(failure, failed.Exception);
+        Assert.AreEqual("client1", failed.ClientName);
+        Assert.IsEmpty(reauthenticated);
+
+        // Next heartbeat succeeds
+        tokenManager.FakeReauthentication();
+        await tokenManager.EnsureAuthenticationAsync();
+
+        Assert.AreEqual(tokenManager._tokenExpiry, connection.TokenExpiry);
+        CollectionAssert.AreEqual(new[] { "client1" }, reauthenticated.ToArray());
+        Assert.HasCount(1, failedEvents);
+    }
+
+    [TestMethod]
+    public async Task Reauthenticate_FailureOfOneMultiplexer_DoesNotAffectOthers()
+    {
+        var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
+        var healthy = CreateMultiplexer("healthy-client");
+        var failing = CreateMultiplexer("failing-client");
+        var healthyConnection = tokenManager.AddManagedConnection(healthy, DateTime.MinValue);
+        var failingConnection = tokenManager.AddManagedConnection(failing, DateTime.MinValue);
+        var calls = tokenManager.FakeReauthentication(m => ReferenceEquals(m, failing) ? Task.FromException<int>(new RedisException("failure")) : Task.FromResult(1));
         var failedEvents = new ConcurrentBag<ConnectionReauthenticationFailedEventArgs>();
         var reauthenticated = new ConcurrentBag<string>();
         tokenManager.ConnectionReauthenticationFailed += (_, e) => failedEvents.Add(e);
@@ -98,47 +129,20 @@ public class TokenManagerReauthenticationTests
 
         await tokenManager.EnsureAuthenticationAsync();
 
-        Assert.AreEqual(DateTime.MinValue, connection.TokenExpiry, "Expiry must not advance while any server failed to re-authenticate");
-        var failed = failedEvents.Single();
-        Assert.AreSame(failure, failed.Exception);
-        Assert.AreEqual(failing.EndPoint.ToString(), failed.Endpoint);
-        CollectionAssert.AreEqual(new[] { healthy.EndPoint.ToString() }, reauthenticated.ToArray());
-
-        // Next heartbeat succeeds
-        A.CallTo(() => failing.ExecuteAsync("AUTH", A<object[]>._)).Returns(RedisResult.Create((RedisValue)"OK"));
-        await tokenManager.EnsureAuthenticationAsync();
-
-        Assert.AreEqual(tokenManager._tokenExpiry, connection.TokenExpiry);
-        A.CallTo(() => healthy.ExecuteAsync("AUTH", A<object[]>._)).MustHaveHappenedTwiceExactly();
-    }
-
-    [TestMethod]
-    public async Task Reauthenticate_MultiplexerFailure_RaisesFailedEventWithClientName_AndKeepsManagingConnection()
-    {
-        var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
-        var multiplexer = CreateMultiplexer();
-        var failure = new InvalidOperationException("GetServers failed");
-        A.CallTo(() => multiplexer.GetServers()).Throws(failure);
-        var connection = tokenManager.AddManagedConnection(multiplexer, DateTime.MinValue);
-        ConnectionReauthenticationFailedEventArgs? failedArgs = null;
-        tokenManager.ConnectionReauthenticationFailed += (_, e) => failedArgs = e;
-
-        await tokenManager.EnsureAuthenticationAsync();
-
-        Assert.IsNotNull(failedArgs);
-        Assert.AreSame(failure, failedArgs.Exception);
-        Assert.AreEqual("test-client", failedArgs.Endpoint);
-        Assert.AreEqual(DateTime.MinValue, connection.TokenExpiry);
-        Assert.AreEqual(1, tokenManager._connectionCount);
+        CollectionAssert.AreEquivalent(new[] { healthy, failing }, calls.ToArray());
+        Assert.AreEqual(tokenManager._tokenExpiry, healthyConnection.TokenExpiry);
+        Assert.AreEqual(DateTime.MinValue, failingConnection.TokenExpiry);
+        CollectionAssert.AreEqual(new[] { "healthy-client" }, reauthenticated.ToArray());
+        Assert.AreEqual("failing-client", failedEvents.Single().ClientName);
+        Assert.AreEqual(2, tokenManager._connectionCount);
     }
 
     [TestMethod]
     public async Task Reauthenticate_DisposedMultiplexer_StopsManagingConnectionAndHeartbeat()
     {
         var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
-        var multiplexer = CreateMultiplexer();
-        A.CallTo(() => multiplexer.GetServers()).Throws(new ObjectDisposedException("multiplexer"));
-        tokenManager.AddManagedConnection(multiplexer, DateTime.MinValue);
+        tokenManager.AddManagedConnection(CreateMultiplexer(), DateTime.MinValue);
+        tokenManager.FakeReauthentication(_ => Task.FromException<int>(new ObjectDisposedException("multiplexer")));
         var timer = tokenManager._heartbeatTimer!;
         var failedEvents = 0;
         tokenManager.ConnectionReauthenticationFailed += (_, _) => Interlocked.Increment(ref failedEvents);
@@ -152,29 +156,14 @@ public class TokenManagerReauthenticationTests
     }
 
     [TestMethod]
-    public async Task Reauthenticate_ServerReportsDisposed_StopsManagingConnection()
-    {
-        var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
-        var server = CreateServer("server");
-        A.CallTo(() => server.ExecuteAsync("AUTH", A<object[]>._)).ThrowsAsync(new ObjectDisposedException("multiplexer"));
-        tokenManager.AddManagedConnection(CreateMultiplexer(server), DateTime.MinValue);
-        var failedEvents = 0;
-        tokenManager.ConnectionReauthenticationFailed += (_, _) => Interlocked.Increment(ref failedEvents);
-
-        await tokenManager.EnsureAuthenticationAsync();
-
-        Assert.AreEqual(0, tokenManager._connectionCount);
-        Assert.AreEqual(0, failedEvents);
-    }
-
-    [TestMethod]
     public async Task Reauthenticate_CollectedMultiplexer_StopsManagingConnection()
     {
         var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
-        var released = tokenManager.AddManagedConnection(CreateMultiplexer(CreateServer("released")), DateTime.MinValue);
-        var liveServer = CreateServer("live");
-        var live = tokenManager.AddManagedConnection(CreateMultiplexer(liveServer), DateTime.MinValue);
+        var released = tokenManager.AddManagedConnection(CreateMultiplexer("released"), DateTime.MinValue);
+        var liveMultiplexer = CreateMultiplexer("live");
+        var live = tokenManager.AddManagedConnection(liveMultiplexer, DateTime.MinValue);
         released.ConnectionMultiplexerReference.SetTarget(null!); // Simulate the app releasing the multiplexer and it being garbage collected
+        var calls = tokenManager.FakeReauthentication();
         var timer = tokenManager._heartbeatTimer!;
 
         await tokenManager.EnsureAuthenticationAsync();
@@ -182,7 +171,7 @@ public class TokenManagerReauthenticationTests
         Assert.AreEqual(1, tokenManager._connectionCount);
         Assert.AreSame(live, tokenManager._connections.Values.Single());
         Assert.AreEqual(tokenManager._tokenExpiry, live.TokenExpiry);
-        A.CallTo(() => liveServer.ExecuteAsync("AUTH", A<object[]>._)).MustHaveHappenedOnceExactly();
+        Assert.AreSame(liveMultiplexer, calls.Single());
         Assert.IsTrue(timer.Enabled, "Heartbeat continues while connections remain");
         timer.Stop();
     }
@@ -191,11 +180,28 @@ public class TokenManagerReauthenticationTests
     public async Task Reauthenticate_HandlerExceptionsDoNotPreventReauthentication()
     {
         var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
-        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(CreateServer("server")), DateTime.MinValue);
+        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(), DateTime.MinValue);
+        tokenManager.FakeReauthentication();
         tokenManager.ConnectionReauthenticated += (_, _) => throw new InvalidOperationException("handler failure");
 
         await tokenManager.EnsureAuthenticationAsync();
 
         Assert.AreEqual(tokenManager._tokenExpiry, connection.TokenExpiry);
+    }
+
+    [TestMethod]
+    public async Task Reauthenticate_ByDefault_UsesStackExchangeRedisReauthenticateAsync()
+    {
+        var (tokenManager, _) = await CreateAuthenticatedTokenManagerAsync();
+        var connection = tokenManager.AddManagedConnection(CreateMultiplexer(), DateTime.MinValue);
+        ConnectionReauthenticationFailedEventArgs? failedArgs = null;
+        tokenManager.ConnectionReauthenticationFailed += (_, e) => failedArgs = e;
+
+        await tokenManager.EnsureAuthenticationAsync();
+
+        // StackExchange.Redis's ReauthenticateAsync extension only supports the multiplexers it creates, so it rejects a faked multiplexer
+        Assert.IsNotNull(failedArgs);
+        Assert.IsInstanceOfType<NotSupportedException>(failedArgs.Exception);
+        Assert.AreEqual(DateTime.MinValue, connection.TokenExpiry);
     }
 }

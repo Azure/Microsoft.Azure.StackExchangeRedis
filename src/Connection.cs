@@ -10,7 +10,7 @@ internal class Connection
 {
     internal WeakReference<IConnectionMultiplexer> ConnectionMultiplexerReference { get; }
 
-    // The expiry of the last token that was used to successfully re-authenticate all server connections in this cache connection
+    // The expiry of the last token that was used to successfully re-authenticate the connections in this multiplexer
     internal DateTime TokenExpiry;
 
     internal Connection(IConnectionMultiplexer connectionMultiplexer, DateTime tokenExpiry)
