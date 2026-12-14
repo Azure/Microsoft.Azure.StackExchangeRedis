@@ -20,6 +20,7 @@
   - Skip the retry backoff delay after the final failed token acquisition attempt
   - Avoid leaving partially-updated token state when `AuthenticationOptions.GetUserName` throws
   - Exceptions thrown by `ITokenEvents` handlers are now logged as errors instead of being silently swallowed
+- Fix [#103](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/issues/103): race condition that could leave the token refresh heartbeat stopped while connections are still managed, if a connection was released at the same time as a new one was established (based on [#104 by bradwestness](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/104))
 
 ## 3.3.1
 - Get additional logging from the Microsoft Identity library ([#89 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/89))
