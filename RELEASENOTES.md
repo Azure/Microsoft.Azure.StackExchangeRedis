@@ -16,6 +16,10 @@
 - Add explicit .NET 8.0 and 10.0 targets
 - Update dependency package versions ([#99 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/99))
 - Re-authenticate connections using the new `ReauthenticateAsync()` method in StackExchange.Redis v3.5.0 ([StackExchange.Redis#3373](https://github.com/seredis/StackExchange.Redis/pull/3373)), so pub/sub connections are re-authenticated with fresh tokens too ([#108 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/108))
+- Fix [#105](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/issues/105) in `TokenManager` ([#106 by bradwestness](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/106)):
+  - Skip the retry backoff delay after the final failed token acquisition attempt
+  - Avoid leaving partially-updated token state when `AuthenticationOptions.GetUserName` throws
+  - Exceptions thrown by `ITokenEvents` handlers are now logged as errors instead of being silently swallowed
 
 ## 3.3.1
 - Get additional logging from the Microsoft Identity library ([#89 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/89))

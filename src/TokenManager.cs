@@ -207,11 +207,13 @@ internal class TokenManager : ITokenEvents
                 lastException = ex;
                 _log?.LogWarning(ex, $"Failed to acquire token on attempt {attemptCount + 1} of {_authenticationOptions.MaxTokenRefreshAttempts}.");
             }
+
             if (attemptCount + 1 < _authenticationOptions.MaxTokenRefreshAttempts)
             {
                 await Task.Delay(_authenticationOptions.TokenRefreshBackoff.Invoke(attemptCount, lastException)).ConfigureAwait(false);
             }
         }
+
         if (tokenResult is null)
         {
             _log?.LogError(lastException, $"Failed all {_authenticationOptions.MaxTokenRefreshAttempts} attempts to acquire a new token. Current token expiry is {_tokenExpiry:s} UTC");
@@ -341,10 +343,12 @@ internal class TokenManager : ITokenEvents
             }
             else
             {
-                _log?.LogError($"Handler for {name} timed out after 5 seconds");
+                _log?.LogError($"Handler for {name} timed out after {HandlerTimeout.TotalSeconds} seconds");
                 _ = invocation.ContinueWith(
                     t => _log?.LogError(t.Exception?.GetBaseException(), $"Handler for {name} failed"),
-                    TaskContinuationOptions.OnlyOnFaulted);
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted,
+                    TaskScheduler.Default);
             }
         }
         catch (Exception ex)
