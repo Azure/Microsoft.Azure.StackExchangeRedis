@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Azure.Core;
 using FakeItEasy;
+using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 using static Microsoft.Azure.StackExchangeRedis.Tests.TestHelpers;
 
@@ -476,6 +477,76 @@ public class TokenManagerTests
         {
             timer.Stop();
         }
+    }
+
+    [TestMethod]
+    public async Task AcquireTokenAsync_AllAttemptsFail_DoesNotDelayAfterFinalAttempt()
+    {
+        var backoffCalls = 0;
+        var options = CreateAuthenticationOptions();
+        options.MaxTokenRefreshAttempts = 3;
+        options.TokenRefreshBackoff = (_, _) =>
+        {
+            backoffCalls++;
+            return TimeSpan.FromMilliseconds(1);
+        };
+
+        var tokenManager = new TokenManager(options, loggerFactory: null);
+        tokenManager._heartbeatTimer!.Stop();
+        var fakeClient = A.Fake<ITokenServiceClient>();
+        A.CallTo(() => fakeClient.GetTokenAsync(A<CancellationToken>._))
+            .ThrowsAsync(new InvalidOperationException("token service unavailable"));
+        tokenManager.TokenServiceClient = fakeClient;
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => tokenManager.AcquireTokenAsync(throwOnFailure: true));
+
+        // 3 attempts should only back off between attempts (after attempt 1 and 2), not after the final failed attempt.
+        Assert.AreEqual(2, backoffCalls);
+    }
+
+    [TestMethod]
+    public async Task AcquireTokenAsync_GetUserNameThrows_DoesNotPoisonTokenState()
+    {
+        var options = new AuthenticationOptions { TokenHeartbeatInterval = TimeSpan.FromHours(1) };
+        var tokenManager = new TokenManager(options, loggerFactory: null);
+        tokenManager._heartbeatTimer!.Stop();
+        var fakeClient = A.Fake<ITokenServiceClient>();
+        A.CallTo(() => fakeClient.GetTokenAsync(A<CancellationToken>._))
+            .Returns(Task.FromResult(new TokenResult(new AccessToken("not-a-valid-jwt", DateTimeOffset.UtcNow.AddHours(1)))));
+        tokenManager.TokenServiceClient = fakeClient;
+
+        await Assert.ThrowsExactlyAsync<Exception>(() => tokenManager.AcquireTokenAsync(throwOnFailure: true));
+
+        Assert.IsNull(tokenManager.IdentityObjectId);
+        Assert.IsNull(tokenManager.Token);
+        Assert.AreEqual(DateTime.MinValue, tokenManager._tokenExpiry);
+    }
+
+    [TestMethod]
+    public async Task AcquireTokenAsync_ThrowingTokenRefreshedHandler_LogsError()
+    {
+        var loggerFactory = A.Fake<ILoggerFactory>();
+        var logger = A.Fake<ILogger>();
+        A.CallTo(() => loggerFactory.CreateLogger(A<string>._)).Returns(logger);
+
+        var options = CreateAuthenticationOptions();
+        var tokenManager = new TokenManager(options, loggerFactory);
+        tokenManager._heartbeatTimer!.Stop();
+        var fakeClient = A.Fake<ITokenServiceClient>();
+        A.CallTo(() => fakeClient.GetTokenAsync(A<CancellationToken>._))
+            .Returns(Task.FromResult(new TokenResult(new AccessToken("valid-token", DateTimeOffset.UtcNow.AddHours(1)))));
+        tokenManager.TokenServiceClient = fakeClient;
+
+        var handlerFailure = new InvalidOperationException("boom in TokenRefreshed");
+        tokenManager.TokenRefreshed += (_, _) => throw handlerFailure;
+
+        await tokenManager.AcquireTokenAsync(throwOnFailure: true);
+
+        A.CallTo(logger).Where(call =>
+            call.Method.Name == nameof(ILogger.Log)
+            && call.GetArgument<LogLevel>(0) == LogLevel.Error
+            && ReferenceEquals(call.GetArgument<Exception>(3), handlerFailure))
+            .MustHaveHappenedOnceExactly();
     }
 
     #endregion
