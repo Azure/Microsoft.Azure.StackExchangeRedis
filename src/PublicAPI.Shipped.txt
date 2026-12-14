@@ -26,7 +26,7 @@ Microsoft.Azure.StackExchangeRedis.ITokenEvents
 Microsoft.Azure.StackExchangeRedis.ITokenEvents.ConnectionReauthenticated -> System.EventHandler<string!>?
 Microsoft.Azure.StackExchangeRedis.ITokenEvents.ConnectionReauthenticationFailed -> System.EventHandler<Microsoft.Azure.StackExchangeRedis.ConnectionReauthenticationFailedEventArgs!>?
 Microsoft.Azure.StackExchangeRedis.ConnectionReauthenticationFailedEventArgs
-Microsoft.Azure.StackExchangeRedis.ConnectionReauthenticationFailedEventArgs.Endpoint.get -> string?
+Microsoft.Azure.StackExchangeRedis.ConnectionReauthenticationFailedEventArgs.ClientName.get -> string?
 Microsoft.Azure.StackExchangeRedis.ConnectionReauthenticationFailedEventArgs.Exception.get -> System.Exception?
 Microsoft.Azure.StackExchangeRedis.ITokenEvents.TokenRefreshed -> System.EventHandler<Microsoft.Azure.StackExchangeRedis.TokenResult!>?
 Microsoft.Azure.StackExchangeRedis.ITokenEvents.TokenRefreshFailed -> System.EventHandler<Microsoft.Azure.StackExchangeRedis.TokenRefreshFailedEventArgs!>?

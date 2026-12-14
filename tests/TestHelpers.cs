@@ -1,8 +1,8 @@
-// Copyright (c) Microsoft Corporation. All rights reserved.
+﻿// Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -72,20 +72,10 @@ internal static class TestHelpers
         return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
     }
 
-    internal static IServer CreateServer(string host, bool isConnected = true)
-    {
-        var server = A.Fake<IServer>();
-        A.CallTo(() => server.IsConnected).Returns(isConnected);
-        A.CallTo(() => server.EndPoint).Returns(new DnsEndPoint(host, 6380));
-        A.CallTo(() => server.ExecuteAsync(A<string>._, A<object[]>._)).Returns(RedisResult.Create((RedisValue)"OK"));
-        return server;
-    }
-
-    internal static IConnectionMultiplexer CreateMultiplexer(params IServer[] servers)
+    internal static IConnectionMultiplexer CreateMultiplexer(string clientName = "test-client")
     {
         var multiplexer = A.Fake<IConnectionMultiplexer>();
-        A.CallTo(() => multiplexer.GetServers()).Returns(servers);
-        A.CallTo(() => multiplexer.ClientName).Returns("test-client");
+        A.CallTo(() => multiplexer.ClientName).Returns(clientName);
         return multiplexer;
     }
 
@@ -115,5 +105,21 @@ internal static class TokenManagerTestExtensions
         var connection = tokenManager._connections.Values.Single(c => c.ConnectionMultiplexerReference.TryGetTarget(out var target) && ReferenceEquals(target, multiplexer));
         connection.TokenExpiry = tokenExpiry;
         return connection;
+    }
+
+    /// <summary>
+    /// Replaces StackExchange.Redis's ReauthenticateAsync, which doesn't support faked multiplexers, with <paramref name="reauthenticate"/>.
+    /// By default each multiplexer reports that one connection was re-authenticated.
+    /// </summary>
+    /// <returns>The multiplexers that re-authentication was requested for, in order.</returns>
+    internal static ConcurrentQueue<IConnectionMultiplexer> FakeReauthentication(this TokenManager tokenManager, Func<IConnectionMultiplexer, Task<int>>? reauthenticate = null)
+    {
+        var calls = new ConcurrentQueue<IConnectionMultiplexer>();
+        tokenManager.ReauthenticateMultiplexerAsync = multiplexer =>
+        {
+            calls.Enqueue(multiplexer);
+            return reauthenticate?.Invoke(multiplexer) ?? Task.FromResult(1);
+        };
+        return calls;
     }
 }

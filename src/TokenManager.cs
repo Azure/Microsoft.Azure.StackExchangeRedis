@@ -18,6 +18,10 @@ internal class TokenManager : ITokenEvents
 {
     internal ITokenServiceClient TokenServiceClient; // internal so unit tests can inject a fake
 
+    // Re-authenticates the established connections of a multiplexer with its current ConfigurationOptions.User and Password, returning the number of connections refreshed.
+    // Internal so unit tests can inject a fake, because StackExchange.Redis's implementation only supports the multiplexers it creates.
+    internal Func<IConnectionMultiplexer, Task<int>> ReauthenticateMultiplexerAsync = static multiplexer => multiplexer.ReauthenticateAsync();
+
     private readonly AuthenticationOptions _authenticationOptions;
     internal int _connectionCount = 0; // internal for unit tests
     internal readonly System.Timers.Timer? _heartbeatTimer = new(); // internal for unit tests
@@ -264,57 +268,30 @@ internal class TokenManager : ITokenEvents
                 continue;
             }
 
+            var clientName = connectionMultiplexer.ClientName;
+            var tokenExpiry = _tokenExpiry;
+
             connectionTasks.Add(Task.Run(async () =>
             {
                 try
                 {
-                    var servers = connectionMultiplexer.GetServers();
-                    var serverTasks = new List<Task>(servers.Length);
-                    var allServersReauthenticated = true;
+                    _log?.LogTrace($"Re-authenticating connections in client '{clientName}' to update expiry from {connection.Value.TokenExpiry:s} UTC to {tokenExpiry:s} UTC...");
 
-                    _log?.LogTrace($"Re-authenticating connections in client '{connectionMultiplexer.ClientName}' to update expiry from {connection.Value.TokenExpiry:s} UTC to {_tokenExpiry:s} UTC...");
+                    // Sends AUTH with the current token to every established connection, including dedicated subscription connections where in-place AUTH is legal
+                    // (RESP3, or RESP2 without active subscriptions). A RESP2 connection in subscriber mode rejects AUTH, so it's skipped and will be closed by the server
+                    // when its token expires, then immediately restored by StackExchange.Redis using the current token.
+                    // This is best effort: StackExchange.Redis logs a failure on an individual connection and only throws if no connection could be re-authenticated.
+                    var reauthenticatedCount = await ReauthenticateMultiplexerAsync(connectionMultiplexer).ConfigureAwait(false);
+                    connection.Value.TokenExpiry = tokenExpiry;
 
-                    foreach (var server in servers)
+                    if (reauthenticatedCount > 0)
                     {
-                        if (!server.IsConnected)
-                        {
-                            // Avoid backlogging an AUTH command for a server that's not currently connected.
-                            _log?.LogWarning($"Skipping re-authentication for '{server.EndPoint}' because it is not currently connected. It will use the new token when it reconnects.");
-                            continue;
-                        }
-
-                        serverTasks.Add(Task.Run(async () =>
-                        {
-                            try
-                            {
-                                // NOTE that this will only re-authenticate RESP3 and interactive RESP2 connections. RESP2 subscription connections (where the SUBSCRIBE command has been run) cannot be re-authenticated. 
-                                // When a subscription connection's token expires, the server will close it and StackExchange.Redis will immediately restore the connection using the current token.
-                                // This may result in brief gaps where subscription connections are not available and published messages aren't received by clients that are in the process of recovering their connection. 
-                                _log?.LogTrace($"Re-authenticating connection to '{server.EndPoint}'...");
-                                await server.ExecuteAsync("AUTH", IdentityObjectId!, Token!).ConfigureAwait(false);
-                                _log?.LogInformation($"Re-authenticated connection to '{server.EndPoint}' with a token that will expire at {_tokenExpiry:s} UTC");
-
-                                await InvokeHandlerWithTimeoutAsync(() => ConnectionReauthenticated?.Invoke(this, server.EndPoint.ToString()!), nameof(ConnectionReauthenticated)).ConfigureAwait(false);
-                            }
-                            catch (ObjectDisposedException)
-                            {
-                                // This ConnectionMultiplexer has been disposed. Abort re-authentication of all its server connections.
-                                throw;
-                            }
-                            catch (Exception ex)
-                            {
-                                _log?.LogError(ex, $"Failed to re-authenticate connection to '{server.EndPoint}'. Current token will expire at {connection.Value.TokenExpiry:s} UTC. Potential causes include high Redis server load or short command timeout configuration. Will try again on the next heartbeat.");
-                                allServersReauthenticated = false;
-
-                                await InvokeHandlerWithTimeoutAsync(() => ConnectionReauthenticationFailed?.Invoke(this, new(ex, server.EndPoint.ToString()!)), nameof(ConnectionReauthenticationFailed)).ConfigureAwait(false);
-                            }
-                        }));
+                        _log?.LogInformation($"Re-authenticated {reauthenticatedCount} connection(s) in client '{clientName}' with a token that will expire at {tokenExpiry:s} UTC");
+                        await InvokeHandlerWithTimeoutAsync(() => ConnectionReauthenticated?.Invoke(this, clientName), nameof(ConnectionReauthenticated)).ConfigureAwait(false);
                     }
-                    await Task.WhenAll(serverTasks).ConfigureAwait(false);
-
-                    if (allServersReauthenticated)
+                    else
                     {
-                        connection.Value.TokenExpiry = _tokenExpiry;
+                        _log?.LogInformation($"No connections in client '{clientName}' are currently established. They will use the current token when they reconnect.");
                     }
                 }
                 catch (ObjectDisposedException)
@@ -324,8 +301,8 @@ internal class TokenManager : ITokenEvents
                 }
                 catch (Exception ex)
                 {
-                    _log?.LogError(ex, $"Failed to re-authenticate connections in client '{connectionMultiplexer.ClientName}'. Current token will expire at {connection.Value.TokenExpiry:s} UTC.");
-                    await InvokeHandlerWithTimeoutAsync(() => ConnectionReauthenticationFailed?.Invoke(this, new(ex, connectionMultiplexer.ClientName)), nameof(ConnectionReauthenticationFailed)).ConfigureAwait(false);
+                    _log?.LogError(ex, $"Failed to re-authenticate connections in client '{clientName}'. Current token will expire at {connection.Value.TokenExpiry:s} UTC. Potential causes include high Redis server load or short command timeout configuration. Will try again on the next heartbeat.");
+                    await InvokeHandlerWithTimeoutAsync(() => ConnectionReauthenticationFailed?.Invoke(this, new(ex, clientName)), nameof(ConnectionReauthenticationFailed)).ConfigureAwait(false);
                 }
                 finally
                 {

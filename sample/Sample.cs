@@ -254,8 +254,8 @@ void SubscribeToTokenEvents(ConfigurationOptions configurationOptions)
     {
         tokenEvents.TokenRefreshed += (sender, tokenResult) => log.LogInformation($"{nameof(tokenEvents.TokenRefreshed)} event raised! New token will expire at {tokenResult.ExpiresOn:s}Z");
         tokenEvents.TokenRefreshFailed += (sender, args) => log.LogError($"{nameof(tokenEvents.TokenRefreshFailed)} event raised!. Current token will expire at {args.Expiry}: {args.Exception}");
-        tokenEvents.ConnectionReauthenticated += (sender, endpoint) => log.LogInformation($"{nameof(tokenEvents.ConnectionReauthenticated)} event raised! For endpoint '{endpoint}'");
-        tokenEvents.ConnectionReauthenticationFailed += (sender, args) => log.LogError($"{nameof(tokenEvents.ConnectionReauthenticationFailed)} event raised! For endpoint '{args.Endpoint}': {args.Exception}");
+        tokenEvents.ConnectionReauthenticated += (sender, clientName) => log.LogInformation($"{nameof(tokenEvents.ConnectionReauthenticated)} event raised! For client '{clientName}'");
+        tokenEvents.ConnectionReauthenticationFailed += (sender, args) => log.LogError($"{nameof(tokenEvents.ConnectionReauthenticationFailed)} event raised! For client '{args.ClientName}': {args.Exception}");
     }
     else
     {

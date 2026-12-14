@@ -22,13 +22,13 @@ public interface ITokenEvents
     event EventHandler<TokenRefreshFailedEventArgs>? TokenRefreshFailed;
 
     /// <summary>
-    /// Raised when a Redis connection is re-authenticated.
-    /// The string argument passed to subscribers identifies the server endpoint that was re-authenticated.
+    /// Raised when the connections of a Redis client (<c>ConnectionMultiplexer</c>) are re-authenticated with a new token.
+    /// The string argument passed to subscribers is the <c>ClientName</c> of the <c>ConnectionMultiplexer</c> that was re-authenticated.
     /// </summary>
     event EventHandler<string>? ConnectionReauthenticated;
 
     /// <summary>
-    /// Raised when an attempt to re-authenticate a Redis connection fails.
+    /// Raised when an attempt to re-authenticate the connections of a Redis client (<c>ConnectionMultiplexer</c>) fails.
     /// </summary>
     event EventHandler<ConnectionReauthenticationFailedEventArgs>? ConnectionReauthenticationFailed;
 }
@@ -56,14 +56,14 @@ public class TokenRefreshFailedEventArgs : EventArgs
 }
 
 /// <summary>
-/// Contains information about a failure to re-authenticate a Redis server connection.
+/// Contains information about a failure to re-authenticate the connections of a Redis client (<c>ConnectionMultiplexer</c>).
 /// </summary>
 public class ConnectionReauthenticationFailedEventArgs : EventArgs
 {
-    internal ConnectionReauthenticationFailedEventArgs(Exception? exception, string endpoint)
+    internal ConnectionReauthenticationFailedEventArgs(Exception? exception, string clientName)
     {
         Exception = exception;
-        Endpoint = endpoint;
+        ClientName = clientName;
     }
 
     /// <summary>
@@ -72,7 +72,7 @@ public class ConnectionReauthenticationFailedEventArgs : EventArgs
     public Exception? Exception { get; }
 
     /// <summary>
-    /// Server endpoint that failed to re-authenticate.
+    /// The <c>ClientName</c> of the <c>ConnectionMultiplexer</c> that failed to re-authenticate.
     /// </summary>
-    public string? Endpoint { get; }
+    public string? ClientName { get; }
 }
