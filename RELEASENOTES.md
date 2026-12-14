@@ -15,7 +15,7 @@
 - Fix [#95](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/issues/95) to prevent deadlocks in ASP.NET
 - Add explicit .NET 8.0 and 10.0 targets
 - Update dependency package versions ([#99 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/99))
-- Re-authenticate connections using the new `ReauthenticateAsync()` method in StackExchange.Redis v3.5.0 ([StackExchange.Redis#3373](https://github.com/seredis/StackExchange.Redis/pull/3373)), so pub/sub connections are re-authenticated with fresh tokens too ([#108 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/108))
+- Re-authenticate connections using the new `ReauthenticateAsync()` method in StackExchange.Redis v3.5.0 ([StackExchange.Redis#3373](https://github.com/seredis/StackExchange.Redis/pull/3373)), so pub/sub connections are re-authenticated with fresh tokens too. RESP2 subscription connections with active subscriptions are proactively reconnected with a fresh token (using `ReauthenticateOptions.AllowReconnect`) rather than waiting for the server to close them when their token expires ([#108 by philon-msft](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/108))
 - Fix [#105](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/issues/105) in `TokenManager` ([#106 by bradwestness](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/106)):
   - Skip the retry backoff delay after the final failed token acquisition attempt
   - Avoid leaving partially-updated token state when `AuthenticationOptions.GetUserName` throws

@@ -20,7 +20,7 @@ internal class TokenManager : ITokenEvents
 
     // Re-authenticates the established connections of a multiplexer with its current ConfigurationOptions.User and Password, returning the number of connections refreshed.
     // Internal so unit tests can inject a fake, because StackExchange.Redis's implementation only supports the multiplexers it creates.
-    internal Func<IConnectionMultiplexer, Task<int>> ReauthenticateMultiplexerAsync = static multiplexer => multiplexer.ReauthenticateAsync();
+    internal Func<IConnectionMultiplexer, Task<int>> ReauthenticateMultiplexerAsync = static multiplexer => multiplexer.ReauthenticateAsync(ReauthenticateOptions.AllowReconnect);
 
     private readonly AuthenticationOptions _authenticationOptions;
     internal int _connectionCount = 0; // internal for unit tests
@@ -282,8 +282,8 @@ internal class TokenManager : ITokenEvents
                     _log?.LogTrace($"Re-authenticating connections in client '{clientName}' to update expiry from {connection.Value.TokenExpiry:s} UTC to {tokenExpiry:s} UTC...");
 
                     // Sends AUTH with the current token to every established connection, including dedicated subscription connections where in-place AUTH is legal
-                    // (RESP3, or RESP2 without active subscriptions). A RESP2 connection in subscriber mode rejects AUTH, so it's skipped and will be closed by the server
-                    // when its token expires, then immediately restored by StackExchange.Redis using the current token.
+                    // (RESP3, or RESP2 without active subscriptions). A RESP2 connection in subscriber mode rejects AUTH, so with AllowReconnect it's proactively recycled instead:
+                    // it reconnects immediately using the current token and restores its subscriptions, rather than being closed by the server when its token expires.
                     // This is best effort: StackExchange.Redis logs a failure on an individual connection and only throws if no connection could be re-authenticated.
                     var reauthenticatedCount = await ReauthenticateMultiplexerAsync(connectionMultiplexer).ConfigureAwait(false);
                     connection.Value.TokenExpiry = tokenExpiry;
