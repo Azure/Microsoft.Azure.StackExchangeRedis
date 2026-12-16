@@ -2,6 +2,9 @@
 
 ## Unreleased
   
+## 4.1.0
+- Update referenced package versions to get important fixes in dependencies ([#112](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/112), [#113](https://github.com/Azure/Microsoft.Azure.StackExchangeRedis/pull/113) by philon-msft)
+
 ## 4.0.0
 - WARNING: Breaking changes:
   - `AzureCacheOptions` type renamed to `AuthenticationOptions`
